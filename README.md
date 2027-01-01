@@ -1,32 +1,30 @@
 # ⚡ Drive Pulse
 
-**Drive Pulse** is a professional-grade, local security audit and health dashboard for your Google Drive. It allows you to analyze hundreds of thousands of files in seconds, identifying security risks, public exposures, and orphaned assets—all while keeping your metadata private on your own machine.
-
-![Drive Pulse Dashboard](https://raw.githubusercontent.com/adamwdb/drive-pulse/main/static/preview.png) *(Preview Placeholder)*
+**Drive Pulse** is a local security audit and health dashboard for your Google Drive. It analyzes your file metadata in seconds—identifying security risks, public exposures, stale files, and orphaned assets—while keeping everything private on your own machine.
 
 ---
 
 ## 🚀 Features
 
-- **Dynamic Health Scoring:** A "Safe Ratio" pulse gauge that measures the percentage of your files that are private or explicitly acknowledged.
-- **Security Audit Explorer:** A dedicated high-performance page to search and filter through 300k+ files by name, severity, and ownership.
+- **Dual Health Scoring:** Separate **My Drive Health** and **Shared Asset Health** gauges (with a **My Drive / Shared** ownership toggle) that measure the percentage of files that are private, internal-only, or explicitly acknowledged.
+- **Security Audit Explorer:** A dedicated page (`/audit`) to search and filter your files by name, severity (`All`, `Critical`, `High`, `Medium`, `Low`, `Safe`), and ownership (`My Drive` / `Shared`).
 - **Severity Classification:**
   - 🔥 **Critical:** Publicly shared with full **Editor** access.
   - 🌍 **High:** Publicly shared with **View-only** access.
   - 🔑 **Medium:** Shared with email addresses outside your trusted domain.
-  - ⏳ **Low:** Shared assets that haven't been touched in over 6 months.
-  - ⚠️ **Unorganized:** Orphaned files with no parent folder (visible via `is:unorganized`).
-- **Risk Acknowledgment:** Verify known public files (like open-source code) and mark them as safe to improve your local Health Score.
-- **Storage Analysis:** Visual distribution of your Drive payload by file type (Videos, Images, Documents).
-- **Dual Identity:** Premium Dark and Light modes with an elegant glassmorphism aesthetic.
+  - ⏳ **Low:** Shared assets that haven't been modified in over 6 months.
+  - ⚠️ **Unorganized:** Orphaned files with no parent folder (flagged with an **Unorganized** badge in the Audit Explorer).
+- **Risk Acknowledgment:** Verify known public or external files you own and mark them as safe to improve your local **My Drive Health** score.
+- **Storage & Stale Data Analysis:** Visual distribution of your Drive payload by file type (**Videos**, **Images**, **Documents**, and **Others**), plus stale data tracking (files >100 MB untouched for over 2 years).
+- **Session Visibility & Themes:** Active session indicator showing the signed-in Google account, plus Light and Dark modes on the main dashboard.
 
 ---
 
 ## 🛠️ Local Setup & Installation
 
 ### 1. Prerequisites
-- **Python 3.10+**
-- **[uv](https://github.com/astral-sh/uv)** (Recommended for high-performance dependency management)
+- **Python 3.11+** (as specified in `pyproject.toml` and `.python-version`)
+- **[uv](https://github.com/astral-sh/uv)** (Recommended for dependency management)
 - A **Google Cloud Project** with the Google Drive API enabled.
 
 ### 2. Google API Configuration
@@ -53,6 +51,7 @@ uv sync
 ```
 
 ### 4. Running the App
+Run from the project root directory (the FastAPI app lives in `src/main.py`):
 ```bash
 # Start the FastAPI server
 uv run uvicorn src.main:app --reload
@@ -63,8 +62,8 @@ Once started, visit **http://localhost:8000** in your browser.
 
 ## 🧭 How to Use
 
-1. **Initial Sync:** Click the **Sync Now** button. A browser tab will open for Google Authentication. Once granted, the app will begin crawling your metadata (only metadata is fetched; your file contents are never downloaded).
-2. **Dashboard Review:** Check your **Pulse Health Score**. If it's low, review the **Security Audit Log** below.
+1. **Initial Sync:** Click the **Sync** button. A browser tab will open for Google Authentication. Once granted, the app will begin crawling your metadata (only metadata is fetched; your file contents are never downloaded).
+2. **Dashboard Review:** Check your **My Drive Health** (and **Shared Asset Health** via the **My Drive / Shared** toggle). If it's low, review the **Security Audit Log** below.
 3. **Acknowledgment:** 
    - You can mark files you own as safe by clicking the **Review (📋+✓)** icon.
    - Once marked safe, the file will be hidden from your main Health Dashboard to help you focus on remaining risks.
