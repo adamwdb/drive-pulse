@@ -643,8 +643,16 @@ createApp({
                                                         <div class="flex items-center gap-2">
                                                             <span class="font-medium text-zinc-900 dark:text-zinc-100 truncate max-w-[260px] sm:max-w-[340px]">{{ item.name }}</span>
                                                             <span v-if="!item.is_mine" class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">Shared</span>
+                                                            <span v-if="item.is_unorganized" class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-500/25 shrink-0">Unorganized</span>
                                                         </div>
-                                                        <p class="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">{{ item.owner_email }}</p>
+                                                        <p class="text-[11px] text-zinc-400 dark:text-zinc-500 truncate max-w-[340px]">
+                                                            <template v-if="item.is_mine">
+                                                                {{ item.folder_path && item.folder_path !== 'UNORGANIZED' ? item.folder_path : 'My Drive / Root' }}
+                                                            </template>
+                                                            <template v-else>
+                                                                {{ item.owner_email }}<span v-if="item.folder_path && item.folder_path !== 'UNORGANIZED'"> &middot; {{ item.folder_path }}</span>
+                                                            </template>
+                                                        </p>
                                                     </div>
                                                 </div>
                                             </td>
