@@ -234,6 +234,7 @@ createApp({
             formatNumber: DP.formatNumber,
             formatBytes: DP.formatBytes,
             formatMimeType: DP.formatMimeType,
+            formatFolderPath: DP.formatFolderPath,
             getSeverityStyles: DP.getSeverityStyles,
         };
     },
@@ -647,10 +648,10 @@ createApp({
                                                         </div>
                                                         <p class="text-[11px] text-zinc-400 dark:text-zinc-500 truncate max-w-[340px]">
                                                             <template v-if="item.is_mine">
-                                                                {{ item.folder_path && item.folder_path !== 'UNORGANIZED' ? item.folder_path : 'My Drive / Root' }}
+                                                                {{ formatFolderPath(item.folder_path) }}
                                                             </template>
                                                             <template v-else>
-                                                                {{ item.owner_email }}<span v-if="item.folder_path && item.folder_path !== 'UNORGANIZED'"> &middot; {{ item.folder_path }}</span>
+                                                                {{ item.owner_email }}<span v-if="item.folder_path && item.folder_path !== 'UNORGANIZED' && item.folder_path !== 'OUTSIDE_MY_DRIVE'"> &middot; {{ item.folder_path }}</span>
                                                             </template>
                                                         </p>
                                                     </div>
