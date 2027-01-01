@@ -9,6 +9,7 @@ ENV/
 
 # Drive Pulse Local Data (SENSITIVE)
 drive_health.db
+drive_health.db-*
 token.json
 credentials.json
 

@@ -1,4 +1,6 @@
-from fastapi import FastAPI, Depends, Query, HTTPException
+import asyncio
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Depends, Query, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,24 +8,60 @@ from sqlalchemy import select, func, or_
 from typing import Optional
 from datetime import datetime, timedelta
 
-from .database import AsyncSessionLocal
+from .database import AsyncSessionLocal, init_db
+from .drive_client import (
+    DriveAuthCancelledError,
+    DriveAuthError,
+    cancel_pending_oauth,
+    is_oauth_in_progress,
+)
 from .models import FileMetadata, User
 from .sync import sync_drive
 
-app = FastAPI(title="Drive Pulse")
+_sync_lock = asyncio.Lock()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await init_db()
+    yield
+
+
+app = FastAPI(title="Drive Pulse", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def add_static_no_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path in ("/", "/audit") or path.endswith((".js", ".css", ".html")):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 # Dependency to get DB session
 async def get_db():
     async with AsyncSessionLocal() as session:
         yield session
 
+def format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
+    if not dt:
+        return None
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+async def get_primary_user(db: AsyncSession) -> Optional[User]:
+    """
+    Returns the primary User record populated during sync.
+    """
+    result = await db.execute(select(User).where(User.is_primary == 1))
+    return result.scalar_one_or_none()
+
 async def get_my_email(db: AsyncSession):
     """
     Returns the email to be treated as 'Me'.
     Reads from the User table populated during sync.
     """
-    result = await db.execute(select(User.email).where(User.is_primary == 1))
-    return result.scalar()
+    user = await get_primary_user(db)
+    return user.email if user else None
 
 @app.get("/audit")
 async def get_audit_page():
@@ -38,7 +76,9 @@ async def get_stats(
     """
     Returns file count, total size, distribution, and storage by MIME type.
     """
-    my_email = await get_my_email(db)
+    user = await get_primary_user(db)
+    my_email = user.email if user else None
+    last_synced_at = format_utc_iso(user.last_synced_at) if user else None
 
     # Base query for the current filter
     if owner == "me":
@@ -83,7 +123,8 @@ async def get_stats(
         "asset_count": (count or 0) - folder_count,
         "owned_count": owned_count,
         "shared_count": shared_count,
-        "my_email": my_email
+        "my_email": my_email,
+        "last_synced_at": last_synced_at
     }
 
 @app.get("/health")
@@ -109,7 +150,11 @@ async def get_health(
     if not files:
         return {
             "safety_score": 100,
-            "risk_counts": {"public": 0, "external": 0, "idle": 0, "trash_bytes": 0},
+            "shared_safety_score": 100,
+            "risk_counts": {
+                "owned": {"critical": 0, "public": 0, "external": 0, "idle": 0, "trash_bytes": 0},
+                "shared": {"critical": 0, "public": 0, "total": 0},
+            },
             "risk_items": [],
             "message": "No files found for this filter."
         }
@@ -213,7 +258,7 @@ async def list_files(
     page: int = Query(1, ge=1),
     page_size: int = Query(100, ge=1, le=500),
     search: Optional[str] = None,
-    severity: Optional[str] = Query(None, enum=["Critical", "High", "Medium", "Low", "Safe"]),
+    severity: Optional[str] = Query(None, enum=["Public", "Critical", "High", "Medium", "Low", "Stale", "Safe"]),
     owner: str = Query("me", enum=["all", "me", "others"]),
     db: AsyncSession = Depends(get_db)
 ):
@@ -236,7 +281,10 @@ async def list_files(
         now = datetime.now()
         six_months_ago = now - timedelta(days=180)
         
-        if severity == "Critical":
+        if severity == "Public":
+            # Any publicly shared file (Critical + High)
+            query = query.where(FileMetadata.sharing_level == "Public")
+        elif severity == "Critical":
             # ONLY Public + Writer
             query = query.where(FileMetadata.sharing_level == "Public", FileMetadata.public_role == "writer")
         elif severity == "High":
@@ -253,11 +301,22 @@ async def list_files(
                 FileMetadata.modified_at < six_months_ago,
                 or_(FileMetadata.external_shares.is_(None), FileMetadata.external_shares == "[]")
             )
+        elif severity == "Stale":
+            # Large files (> 100 MB) untouched for over 2 years
+            two_years_ago = now - timedelta(days=730)
+            query = query.where(
+                FileMetadata.size_bytes > 100 * 1024 * 1024,
+                FileMetadata.modified_at.isnot(None),
+                FileMetadata.modified_at < two_years_ago,
+            )
         elif severity == "Safe":
             query = query.where(FileMetadata.sharing_level == "Private")
 
-    # Order by severity priority
-    query = query.order_by(FileMetadata.sharing_level.desc(), FileMetadata.name.asc())
+    # Order largest-first for Stale cleanup, otherwise by severity priority
+    if severity == "Stale":
+        query = query.order_by(FileMetadata.size_bytes.desc(), FileMetadata.name.asc())
+    else:
+        query = query.order_by(FileMetadata.sharing_level.desc(), FileMetadata.name.asc())
     
     # Total count for pagination
     count_res = await db.execute(select(func.count()).select_from(query.subquery()))
@@ -310,6 +369,7 @@ async def list_files(
             "severity": severity,
             "risk_reason": reason,
             "mime_type": f.mime_type,
+            "size_bytes": f.size_bytes or 0,
             "is_unorganized": is_unorganized,
             "is_acknowledged": f.is_acknowledged
         }
@@ -344,11 +404,40 @@ async def trigger_sync(user_only: bool = Query(False)):
     Triggers the Google Drive sync process.
     If user_only is True, it only updates the user info.
     """
+    if _sync_lock.locked():
+        if is_oauth_in_progress():
+            # Cancel an abandoned OAuth consent window so the user can retry immediately
+            cancel_pending_oauth()
+            try:
+                await asyncio.wait_for(_sync_lock.acquire(), timeout=3.0)
+            except asyncio.TimeoutError:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Previous sign-in is shutting down. Please click Sync again in a moment."
+                )
+        else:
+            raise HTTPException(
+                status_code=409,
+                detail="A Drive sync is already running. Please wait for it to finish."
+            )
+    else:
+        await _sync_lock.acquire()
+
     try:
-        await sync_drive(user_only=user_only)
-        return {"status": "success", "message": "Sync completed successfully"}
+        synced_at = await sync_drive(user_only=user_only)
+        return {
+            "status": "success",
+            "message": "Sync completed successfully",
+            "last_synced_at": format_utc_iso(synced_at)
+        }
+    except DriveAuthCancelledError as e:
+        raise HTTPException(status_code=499, detail=str(e))
+    except DriveAuthError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        _sync_lock.release()
 
 # Mount static files at the end
 app.mount("/", StaticFiles(directory="static", html=True), name="static")

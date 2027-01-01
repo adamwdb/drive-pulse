@@ -31,14 +31,15 @@
 To connect to your Drive, you need to create your own OAuth credentials:
 1. Go to the [Google Cloud Console](https://console.cloud.google.com/).
 2. Create a new project named `Drive-Pulse`.
-3. Enable the **Google Drive API**.
-4. Configure the **OAuth Consent Screen**:
+3. Go to **APIs & Services > Library**, search for **Google Drive API**, and click **Enable**.
+4. Configure the **OAuth Consent Screen** (**Google Auth Platform > Audience** or **APIs & Services > OAuth consent screen**):
    - Set User Type to **External**.
-   - Add your own Gmail address under **Test Users** (Required while in Testing mode).
-5. Create **Credentials**:
+   - Add your own Gmail address under **Test Users** (required while in Testing mode).
+5. Create **OAuth Client Credentials** (**Google Auth Platform > Clients** or **APIs & Services > Credentials**):
    - Click `+ Create Credentials` > `OAuth client ID`.
-   - Select **Desktop App**.
+   - Select Application type: **`Desktop app`** *(important: do **not** choose `Web application`, or Google will reject sign-in with `Error 400: redirect_uri_mismatch`)*.
 6. Download the JSON file, rename it to **`credentials.json`**, and place it in the project root folder.
+   - *Sanity check:* the downloaded file should start with `{"installed": ...}` (not `{"web": ...}`).
 
 ### 3. Installation
 ```bash
@@ -62,24 +63,31 @@ Once started, visit **http://localhost:8000** in your browser.
 
 ## 🧭 How to Use
 
-1. **Initial Sync:** Click the **Sync** button. A browser tab will open for Google Authentication. Once granted, the app will begin crawling your metadata (only metadata is fetched; your file contents are never downloaded).
-2. **Dashboard Review:** Check your **My Drive Health** (and **Shared Asset Health** via the **My Drive / Shared** toggle). If it's low, review the **Security Audit Log** below.
-3. **Acknowledgment:** 
-   - You can mark files you own as safe by clicking the **Review (📋+✓)** icon.
-   - Once marked safe, the file will be hidden from your main Health Dashboard to help you focus on remaining risks.
-   - You can view and "un-acknowledge" files anytime in the **Audit Explorer**.
+1. **Initial Sync:** Click the **Sync** button in the top bar. A browser tab will open for Google Authentication.
+   - If Google shows *"Google hasn't verified this app"* (normal for your own personal GCP project), click **Continue** (or **Advanced > Go to Drive Pulse (unsafe)**) rather than *Back to safety*.
+   - Once granted, Drive Pulse crawls your metadata (file contents are never downloaded) and updates the **Last synced** timestamp in the header.
+2. **Dashboard Review:** Check your **My Drive Health** (and **Shared Asset Health** via the **My Drive / Shared** toggle). If it's low, review the **Priority Risk Items** table below or click any risk card to jump directly into a filtered Audit Explorer view.
+3. **Acknowledgment:**
+   - You can mark files you own as safe by clicking the **Safe** / **Mark Safe** button.
+   - Once marked safe, the file is hidden from your main dashboard's priority risk list to help you focus on remaining risks.
+   - You can view and un-acknowledge files anytime in the **Audit Explorer**.
    - *Note:* Acknowledgment only works for **My Drive** files because you have direct control over their permissions. Shared files are informational only.
-4. **Detailed Search:** Click **View Full Explorer** to search through your entire file list and filter by specific risk levels.
+4. **Detailed Search:** Click **Audit Explorer** in the top nav (or **Open Audit Explorer**) to search through your entire file list and filter by specific risk levels.
 
 ---
 
 ## ❓ Troubleshooting
 
+### `Error 400: redirect_uri_mismatch`
+This means `credentials.json` was created as a **Web application** client instead of a **Desktop app** client. Create a new **Desktop app** OAuth client in Google Cloud Console, replace `credentials.json` (it should begin with `{"installed": ...}`), delete `token.json` if present, and click **Sync** again.
+
+### Sign-in Window Closed Mid-Flow
+If you clicked **Back to safety** or closed the Google sign-in tab without completing authorization, simply click **Sync** again — Drive Pulse automatically cancels the previous pending sign-in window and opens a fresh one (or times out automatically after 90 seconds).
+
 ### Token Expired or Authentication Error
-If you see a "System Error" or authentication failure:
-1. Stop the app (Ctrl+C).
-2. Delete the `token.json` file in the project root.
-3. Restart the app and click **Sync**. This will trigger a fresh Google login.
+If you see an error banner or authentication failure:
+1. Delete `token.json` in the project root (or let Drive Pulse clear stale tokens on the next sync).
+2. Click **Sync** to trigger a fresh Google login.
 *Tip: If your token expires every 7 days, go to your Google Cloud Console and set your App Status to "In Production" instead of "Testing".*
 
 ---
