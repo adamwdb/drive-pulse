@@ -231,19 +231,24 @@ async def get_health(
     # Pick top 50
     for f in all_risks[:50]:
         is_mine = f.owner_email == my_email
+        is_unorganized = f.folder_path == "UNORGANIZED"
         if f.sharing_level == "Public":
             role_desc = "Publicly Editable" if f.public_role == "writer" else "Publicly Shared (View Only)"
             risk_items.append({
-                "id": f.id, "name": f.name, "reason": role_desc, 
-                "severity": "Critical" if f.public_role == "writer" else "High", 
+                "id": f.id, "name": f.name, "reason": role_desc,
+                "severity": "Critical" if f.public_role == "writer" else "High",
                 "mime_type": f.mime_type, "is_mine": is_mine,
-                "owner_email": f.owner_email
+                "owner_email": f.owner_email,
+                "folder_path": f.folder_path,
+                "is_unorganized": is_unorganized,
             })
         elif f.external_shares and len(f.external_shares) > 0:
             risk_items.append({
-                "id": f.id, "name": f.name, "reason": f"Shared externally ({len(f.external_shares)} users)", 
+                "id": f.id, "name": f.name, "reason": f"Shared externally ({len(f.external_shares)} users)",
                 "severity": "Medium", "mime_type": f.mime_type, "is_mine": is_mine,
-                "owner_email": f.owner_email
+                "owner_email": f.owner_email,
+                "folder_path": f.folder_path,
+                "is_unorganized": is_unorganized,
             })
 
     return {
