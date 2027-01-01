@@ -1,7 +1,7 @@
 import anyio
 import logging
-from datetime import datetime
-from sqlalchemy import select
+from datetime import datetime, timezone
+from sqlalchemy import delete, select
 from .database import AsyncSessionLocal, init_db
 from .models import FileMetadata, User
 from .drive_client import get_drive_service
@@ -9,6 +9,7 @@ from .drive_client import get_drive_service
 # Setup logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
 
 async def sync_drive(user_only: bool = False):
     """
@@ -18,25 +19,28 @@ async def sync_drive(user_only: bool = False):
     logger.info(f"Starting sync_drive (user_only={user_only})...")
     try:
         await init_db()
-        service = get_drive_service()
-        
+        service = await anyio.to_thread.run_sync(get_drive_service)
+
         # 0. Fetch User Info (Quick - 1 request)
         about = await anyio.to_thread.run_sync(
             lambda: service.about().get(fields="user(emailAddress)").execute()
         )
         my_email = about.get('user', {}).get('emailAddress')
         logger.info(f"Authenticated as: {my_email}")
-        
+
         async with AsyncSessionLocal() as session:
             if my_email:
-                user_record = User(email=my_email, is_primary=1)
-                await session.merge(user_record)
+                existing_user = await session.get(User, my_email)
+                if existing_user:
+                    existing_user.is_primary = 1
+                else:
+                    session.add(User(email=my_email, is_primary=1))
                 await session.commit()
-        
+
         if user_only:
             logger.info("User info updated. Skipping file metadata sync.")
-            return
-            
+            return None
+
     except Exception as e:
         logger.error(f"Error initializing sync: {e}")
         raise
@@ -83,118 +87,127 @@ async def sync_drive(user_only: bool = False):
                 return f"{parent_path}/{path}"
         return path
 
-    # 2. Iterate through all files and folders to sync to DB
+    # 2. Pre-load existing acknowledged IDs in one fast query
+    async with AsyncSessionLocal() as session:
+        ack_res = await session.execute(
+            select(FileMetadata.id).where(FileMetadata.is_acknowledged.is_(True))
+        )
+        acknowledged_ids = {row[0] for row in ack_res.all()}
+
+    # 3. Iterate through all files page-by-page, committing each page in a short transaction
     logger.info("Fetching all files metadata...")
     seen_ids = set()
+    files_count = 0
     try:
+        page_token = None
+        while True:
+            response = await anyio.to_thread.run_sync(
+                lambda: service.files().list(
+                    q="trashed = false",
+                    fields="nextPageToken, files(id, name, mimeType, size, owners, permissions, parents, modifiedTime)",
+                    pageSize=1000,
+                    pageToken=page_token
+                ).execute()
+            )
+
+            page_files = response.get('files', [])
+            if page_files:
+                async with AsyncSessionLocal() as session:
+                    for f in page_files:
+                        files_count += 1
+                        file_id = f['id']
+                        seen_ids.add(file_id)
+
+                        owners = f.get('owners', [])
+                        owner_email = owners[0].get('emailAddress') if owners else None
+                        primary_domain = owner_email.split('@')[-1] if owner_email else None
+
+                        sharing_level = "Private"
+                        public_role = None
+                        external_shares = []
+                        permissions = f.get('permissions', [])
+
+                        for p in permissions:
+                            ptype = p.get('type')
+                            email = p.get('emailAddress')
+                            role = p.get('role')
+                            if ptype == 'anyone':
+                                sharing_level = "Public"
+                                public_role = role
+                            elif ptype == 'domain':
+                                if sharing_level != "Public":
+                                    sharing_level = "Domain"
+                            elif ptype in ('user', 'group'):
+                                if role == 'owner':
+                                    continue
+                                if sharing_level not in ("Public", "Domain"):
+                                    sharing_level = "Specific People"
+                                if email and primary_domain and not email.endswith(f"@{primary_domain}"):
+                                    external_shares.append(email)
+
+                        parents = f.get('parents', [])
+                        if not parents:
+                            folder_path = "UNORGANIZED"
+                        else:
+                            folder_path = resolve_path(parents[0])
+
+                        modified_at = None
+                        if f.get('modifiedTime'):
+                            modified_at = datetime.fromisoformat(f['modifiedTime'].replace('Z', '+00:00'))
+
+                        file_record = FileMetadata(
+                            id=file_id,
+                            name=f['name'],
+                            mime_type=f['mimeType'],
+                            size_bytes=int(f.get('size', 0)),
+                            owner_email=owner_email,
+                            sharing_level=sharing_level,
+                            public_role=public_role,
+                            folder_path=folder_path,
+                            modified_at=modified_at,
+                            external_shares=external_shares,
+                            is_acknowledged=file_id in acknowledged_ids
+                        )
+                        await session.merge(file_record)
+                    await session.commit()
+
+            page_token = response.get('nextPageToken')
+            if not page_token:
+                break
+
+        logger.info(f"Synced {files_count} files to local database.")
+
+        # 4. Cleanup deleted files & record last_synced_at in a short transaction
+        logger.info("Cleaning up deleted files...")
         async with AsyncSessionLocal() as session:
-            page_token = None
-            files_count = 0
-            while True:
-                response = await anyio.to_thread.run_sync(
-                    lambda: service.files().list(
-                        q="trashed = false",
-                        fields="nextPageToken, files(id, name, mimeType, size, owners, permissions, parents, modifiedTime)",
-                        pageSize=1000,
-                        pageToken=page_token
-                    ).execute()
-                )
-
-                for f in response.get('files', []):
-                    files_count += 1
-                    file_id = f['id']
-                    seen_ids.add(file_id)
-                    
-                    owners = f.get('owners', [])
-                    owner_email = owners[0].get('emailAddress') if owners else None
-                    primary_domain = owner_email.split('@')[-1] if owner_email else None
-
-                    sharing_level = "Private"
-                    public_role = None
-                    external_shares = []
-                    permissions = f.get('permissions', [])
-
-                    for p in permissions:
-                        ptype = p.get('type')
-                        email = p.get('emailAddress')
-                        role = p.get('role')
-                        if ptype == 'anyone':
-                            sharing_level = "Public"
-                            public_role = role
-                        elif ptype == 'domain':
-                            if sharing_level != "Public":
-                                sharing_level = "Domain"
-                        elif ptype in ('user', 'group'):
-                            if role == 'owner':
-                                continue
-                            if sharing_level not in ("Public", "Domain"):
-                                sharing_level = "Specific People"
-                            if email and primary_domain and not email.endswith(f"@{primary_domain}"):
-                                external_shares.append(email)
-
-                    parents = f.get('parents', [])
-                    if not parents:
-                        folder_path = "UNORGANIZED"
-                    else:
-                        folder_path = resolve_path(parents[0])
-
-                    modified_at = None
-                    if f.get('modifiedTime'):
-                        modified_at = datetime.fromisoformat(f['modifiedTime'].replace('Z', '+00:00'))
-
-                    # Check for existing local state to preserve Acknowledgment
-                    stmt = select(FileMetadata.is_acknowledged).where(FileMetadata.id == file_id)
-                    existing_res = await session.execute(stmt)
-                    existing_ack = existing_res.scalar() or False
-
-                    file_record = FileMetadata(
-                        id=file_id,
-                        name=f['name'],
-                        mime_type=f['mimeType'],
-                        size_bytes=int(f.get('size', 0)),
-                        owner_email=owner_email,
-                        sharing_level=sharing_level,
-                        public_role=public_role,
-                        folder_path=folder_path,
-                        modified_at=modified_at,
-                        external_shares=external_shares,
-                        is_acknowledged=existing_ack
-                    )
-                    await session.merge(file_record)
-
-                page_token = response.get('nextPageToken')
-                if not page_token:
-                    break
-            
-            logger.info(f"Syncing {files_count} files to local database...")
-            await session.commit()
-
-            # Cleanup: Remove files from DB that were not seen in this sync
-            logger.info("Cleaning up deleted files...")
-            from sqlalchemy import delete
-            
-            # Fetch all IDs in DB
-            db_stmt = select(FileMetadata.id)
-            db_res = await session.execute(db_stmt)
+            db_res = await session.execute(select(FileMetadata.id))
             db_ids = {row[0] for row in db_res.all()}
-            
+
             ids_to_delete = db_ids - seen_ids
             if ids_to_delete:
                 logger.info(f"Removing {len(ids_to_delete)} ghost files from local database...")
-                # SQLite has a limit on the number of parameters in a query.
-                # If we have many files to delete, we should do it in batches.
                 ids_to_delete_list = list(ids_to_delete)
                 batch_size = 500
                 for i in range(0, len(ids_to_delete_list), batch_size):
                     batch = ids_to_delete_list[i:i + batch_size]
                     del_stmt = delete(FileMetadata).where(FileMetadata.id.in_(batch))
                     await session.execute(del_stmt)
-                await session.commit()
-            
-            logger.info("Sync completed successfully.")
+
+            synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            if my_email:
+                user_record = await session.get(User, my_email)
+                if user_record:
+                    user_record.last_synced_at = synced_at
+                else:
+                    session.add(User(email=my_email, is_primary=1, last_synced_at=synced_at))
+            await session.commit()
+
+        logger.info("Sync completed successfully.")
+        return synced_at
     except Exception as e:
         logger.error(f"Error during file sync: {e}")
         raise
+
 
 if __name__ == "__main__":
     import asyncio

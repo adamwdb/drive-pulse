@@ -21,3 +21,4 @@ class User(Base):
     __tablename__ = "user"
     email = Column(String, primary_key=True)
     is_primary = Column(Integer, default=1) # Simple flag for local use
+    last_synced_at = Column(DateTime, nullable=True)
