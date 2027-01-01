@@ -45,7 +45,12 @@ async def sync_drive(user_only: bool = False):
         logger.error(f"Error initializing sync: {e}")
         raise
 
-    # 1. Build a map of all folders for path resolution
+    # 1. Fetch true My Drive root folder ID and build a map of all visible folders
+    root_meta = await anyio.to_thread.run_sync(
+        lambda: service.files().get(fileId="root", fields="id").execute()
+    )
+    root_folder_id = root_meta.get("id")
+
     folders = {}
     page_token = None
 
@@ -148,8 +153,11 @@ async def sync_drive(user_only: bool = False):
                         parents = f.get('parents', [])
                         if not parents:
                             folder_path = "UNORGANIZED"
+                        elif root_folder_id and parents[0] == root_folder_id:
+                            folder_path = ""
                         else:
-                            folder_path = resolve_path(parents[0])
+                            resolved = resolve_path(parents[0])
+                            folder_path = resolved if resolved else "OUTSIDE_MY_DRIVE"
 
                         modified_at = None
                         if f.get('modifiedTime'):

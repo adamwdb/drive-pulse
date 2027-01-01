@@ -167,12 +167,20 @@
         }
     }
 
+    function formatFolderPath(folderPath) {
+        if (folderPath === 'UNORGANIZED') return 'No parent folder';
+        if (folderPath === 'OUTSIDE_MY_DRIVE') return 'Folder outside My Drive';
+        if (!folderPath) return 'My Drive / Root';
+        return folderPath;
+    }
+
     window.DrivePulse = {
         initTheme,
         toggleTheme,
         formatNumber,
         formatBytes,
         formatMimeType,
+        formatFolderPath,
         formatRelativeTime,
         formatExactTime,
         getScoreTone,
